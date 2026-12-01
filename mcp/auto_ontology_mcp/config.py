@@ -28,9 +28,10 @@ from pathlib import Path
 
 # The description of the public API that tools are generated from, shipped
 # inside the package so the server runs from an ordinary install rather than
-# only from a source checkout. Kept identical to docs/openapi/auto-ontology-api.json by
-# `pnpm openapi`, and enforced by CI — a stale copy would silently yield a
-# stale tool surface.
+# only from a source checkout. This is the only copy of the spec in this project
+# (the original's docs/openapi/ duplicate and its `pnpm openapi` generator were
+# dropped with Next.js). If backend routes change, update it by hand along with
+# tools.py — a stale copy silently yields a stale tool surface.
 DEFAULT_SPEC_PATH = Path(__file__).resolve().parent / "auto-ontology-api.json"
 
 DEFAULT_API_URL = "http://localhost:3001"  # FastAPI directly; no Next.js in front

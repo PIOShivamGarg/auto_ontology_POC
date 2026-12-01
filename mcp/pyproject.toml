@@ -34,8 +34,7 @@ build-backend = "hatchling.build"
 packages = ["auto_ontology_mcp"]
 
 # The tool surface is generated from this spec at startup, so it has to travel
-# with the package. Kept in sync with docs/openapi/auto-ontology-api.json by
-# `pnpm openapi`, which writes both copies, and enforced by CI.
+# with the package. This is the project's only copy of the spec.
 [tool.hatch.build.targets.wheel.force-include]
 "auto_ontology_mcp/auto-ontology-api.json" = "auto_ontology_mcp/auto-ontology-api.json"
 "auto_ontology_mcp/nvidia-mark.svg" = "auto_ontology_mcp/nvidia-mark.svg"
