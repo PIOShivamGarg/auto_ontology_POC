@@ -47,6 +47,7 @@ from auto_ontology.server.model_interchange.router import (  # noqa: E402
     router as model_interchange_router,
 )
 from auto_ontology.server.search.router import router as search_router  # noqa: E402
+from auto_ontology.server.api_key import ApiKeyMiddleware, configured_api_key  # noqa: E402
 
 
 @asynccontextmanager
@@ -58,6 +59,9 @@ async def lifespan(_app: FastAPI):
     # lifespan runs only when the app is actually served, which covers both
     # documented commands: `python -m auto_ontology.server` and `uvicorn ... --factory`.
     require_current_schema()
+
+    # Fail at startup, not on the first request, if the API key is missing.
+    configured_api_key()
 
     # Kick off the chat worker pool's initial warm spawn at boot. The pool
     # itself is lazy on first use, but eagerly initialising here means the
@@ -90,6 +94,9 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    # Replaces the Next.js gateway: checks x-api-key and pins the caller to
+    # the service account before any router reads x-auto-ontology-user-id.
+    app.add_middleware(ApiKeyMiddleware)
 
     app.include_router(
         datasources_router, prefix="/api", tags=["datasources", "connectors"]

@@ -36,6 +36,10 @@ logger = logging.getLogger(__name__)
 
 STATUS_PATH = "/api/semantic-compilation/status"
 CONNECTIONS_PATH = "/api/connections"
+# True when connections come from the backend's CONNECTION_STRINGS env var.
+# Those never appear in CONNECTIONS_PATH (which lists UI-saved rows only), yet
+# they are what the chat worker and ingestion actually use first.
+CONNECTIONS_SOURCE_PATH = "/api/connections/source"
 DATABASES_PATH = "/api/datasources/dbs"
 
 
@@ -124,8 +128,9 @@ async def _probe(client: httpx.AsyncClient, path: str) -> Any:
 
     if response.status_code == 401:
         raise ToolError(
-            "Auto Ontology rejected the credentials while checking readiness. Sign in "
-            "again. (HTTP 401)"
+            "Auto Ontology rejected the MCP server's API key while checking "
+            "readiness. Make sure AUTO_ONTOLOGY_API_KEY is identical for the MCP "
+            "server and the backend. (HTTP 401)"
         )
     if response.status_code == 403:
         logger.info("Readiness probe %s is not permitted for this caller", path)
@@ -142,7 +147,9 @@ async def _probe(client: httpx.AsyncClient, path: str) -> Any:
         return None
 
 
-def _summarise(status: Any, connections: Any, databases: Any) -> Readiness:
+def _summarise(
+    status: Any, connections: Any, databases: Any, env_connections: Any = None
+) -> Readiness:
     """Fold the three probes into one verdict.
 
     A forbidden probe is recorded as unverified rather than as a blocker, so a
@@ -172,18 +179,23 @@ def _summarise(status: Any, connections: Any, databases: Any) -> Readiness:
         if not built:
             blockers.append(
                 "The semantic layer has not been compiled, so there is no "
-                "glossary to resolve a question against. Compile it in the Auto Ontology "
-                "UI; nothing can be asked of the data until it finishes."
+                "glossary to resolve a question against. The ingestion service "
+                "compiles it after ingest; nothing can be asked of the data "
+                "until it finishes."
             )
 
-    if connections is FORBIDDEN:
+    if env_connections is True:
+        # Configured through CONNECTION_STRINGS on the backend, which takes
+        # precedence over UI-saved rows, so an empty CONNECTIONS_PATH is expected.
+        can_execute: bool | None = True
+    elif connections is FORBIDDEN:
         unverified.append(
             "Whether a live database connection exists could not be checked: "
             f"this account is not permitted to read {CONNECTIONS_PATH}, which "
             "is often admin-only. Questions can still be asked; if one comes "
             "back empty, a missing connection is a likely cause."
         )
-        can_execute: bool | None = None
+        can_execute = None
     elif connections is None:
         blockers.append(
             f"Could not read the configured connections ({CONNECTIONS_PATH} was "
@@ -196,8 +208,8 @@ def _summarise(status: Any, connections: Any, databases: Any) -> Readiness:
             blockers.append(
                 "No database connection is configured, so generated SQL cannot "
                 "execute. Questions will still be accepted and will still cost "
-                "a full agent run before failing with an empty answer. Add a "
-                "connection in the Auto Ontology UI."
+                "a full agent run before failing with an empty answer. Set "
+                "CONNECTION_STRINGS in the backend's .env and restart it."
             )
 
     if databases is FORBIDDEN:
@@ -228,7 +240,8 @@ def _summarise(status: Any, connections: Any, databases: Any) -> Readiness:
                 "question to reach. A connection can exist before its catalog "
                 "does: ingestion runs after the connection is saved, and an "
                 "unfinished or failed ingest leaves the catalog empty. Check "
-                "the ingestion service, or re-save the connection in the Auto Ontology UI."
+                "that the ingestion service (python -m "
+                "auto_ontology.ingestion_service) is running and its log."
             )
 
     return Readiness(
@@ -264,12 +277,13 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
     )
     async def check_readiness() -> Readiness:
         """Probe the deployment and report what it can currently do."""
-        status, connections, databases = await asyncio.gather(
+        status, connections, databases, env_connections = await asyncio.gather(
             _probe(client, STATUS_PATH),
             _probe(client, CONNECTIONS_PATH),
             _probe(client, DATABASES_PATH),
+            _probe(client, CONNECTIONS_SOURCE_PATH),
         )
-        readiness = _summarise(status, connections, databases)
+        readiness = _summarise(status, connections, databases, env_connections)
         if not readiness.ready:
             logger.info("Deployment not ready: %s", "; ".join(readiness.blockers))
         return readiness
@@ -277,6 +291,7 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
 
 __all__ = [
     "CONNECTIONS_PATH",
+    "CONNECTIONS_SOURCE_PATH",
     "DATABASES_PATH",
     "FORBIDDEN",
     "STATUS_PATH",
