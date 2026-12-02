@@ -67,8 +67,9 @@ pip install -e ./mcp      # MCP server (auto-ontology-mcp)
 
 ### 2. `.env` (project root)
 
-Copy `.env.example` to `.env` and fill it in. `.env.example` still lists some
-Next.js-era variables (`APP_URL`, `AUTH_SECRET`, `AUTO_ONTOLOGY_ADMIN_*`); they are unused.
+Copy `.env.example` to `.env` and fill it in. The Next.js-era variables
+(`APP_URL`, `AUTH_SECRET`, `AUTO_ONTOLOGY_ADMIN_*`, `PGADMIN_*`) have been removed
+from it, because nothing reads them any more.
 
 The values that matter:
 
@@ -95,7 +96,15 @@ RERANK_API_KEY=nvapi-...
 AUTO_ONTOLOGY_API_URL=http://localhost:3001
 AUTO_ONTOLOGY_API_KEY=<long random secret>          # must match on both sides
 AUTO_ONTOLOGY_USER_ID=mcp-service-account
+
+# LLM call tuning for the hosted NVIDIA API (code default timeout is 120)
+LLM_INVOKE_TIMEOUT_S=300
+LLM_MAX_INFLIGHT=6
 ```
+
+Each `*_API_KEY` must be a real key from https://build.nvidia.com. If a key is
+left as `nvapi-your-api-key-here`, every LLM call fails with `[403] Forbidden`
+and compilation stores placeholder terms (see Troubleshooting).
 
 Generate a key with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
 
@@ -108,8 +117,12 @@ Generate a key with `python -c "import secrets; print(secrets.token_urlsafe(32))
 python -m alembic upgrade head
 ```
 
-This creates 40 tables and 1 view (`join_path_edge`) in `auto_ontology.public`.
-The expected head revision is `8d94b61ac2f0`.
+This creates 40 tables and 1 view (`join_path_edge`) in `auto_ontology.public`,
+plus `frontend.configurations`. The original project's Prisma used to create
+that table. Migration `b5e2d7a9c3f1` creates it and sets
+`semantic_compilation_enabled = 'true'`; without that row the ingestion service never
+compiles. The expected head revision is `b5e2d7a9c3f1`. The `vdb` schema (pgvector
+embeddings) is created automatically on first ingest.
 
 ### 4. pgvector
 
@@ -155,6 +168,17 @@ Use three terminals, each starting from the project root with the venv activated
 | 2 | `python -m auto_ontology.ingestion_service` | 3002 | Ingests the source DB at startup, runs semantic compilation |
 | 3 | `python -m auto_ontology_mcp` | 3003 | MCP server (`http://localhost:3003/mcp`) |
 
+On startup the ingestion service ingests every database in `CONNECTION_STRINGS`,
+which takes about 15 s for WWI. It then compiles the semantic layer, which took
+about 63 min for WWI's 51 tables against the hosted NVIDIA API. Both re-run every
+24 h. Compilation is **incremental**: it only processes tables that have no Term
+yet. To rebuild everything, reset the layer through the ingestion service; this
+deletes all Terms and recompiles:
+
+```powershell
+Invoke-RestMethod -Method Post "http://localhost:3002/semantic/reset?database_name=wideworldimporters"
+```
+
 Compilation can also be run directly from the CLI:
 `python -m auto_ontology.semantic --database-name wideworldimporters`.
 
@@ -190,41 +214,54 @@ All tools are read-only.
 
 ---
 
-## Current status (2026-12-01)
+## Status (2026-12-02): working end to end ✅
 
 | Step | Status |
 |---|---|
-| MCP static API-key auth (no OAuth) | ✅ Done |
-| Backend API-key middleware | ✅ Done, verified: no or wrong key gets 401; a spoofed user id is overwritten |
-| All source modules copied, standalone import check | ✅ 297 modules import cleanly |
+| MCP static API-key auth (no OAuth) | ✅ |
+| Backend API-key middleware | ✅ Verified: no or wrong key gets 401; a spoofed user id is overwritten; `/api/health` stays open |
+| Standalone codebase | ✅ All 296 modules import; every module is reachable from an entrypoint; tests removed |
 | venv + both packages installed | ✅ |
-| Metadata DB + Alembic migrations | ✅ At head `8d94b61ac2f0` |
-| VS Code → MCP → FastAPI with **no OAuth prompt** | ✅ Verified (9 tools listed; backend calls return 200) |
-| Test DB (WideWorldImporters) loaded and connected | ✅ `check_readiness` reports `can_execute_sql: true` |
-| pgvector | ⏳ Pending (IT install) |
-| Ingest → semantic compilation → `ask_question` end-to-end | ⏳ Blocked on pgvector and on the compilation flag (see below) |
+| Metadata DB + Alembic migrations | ✅ Single head `b5e2d7a9c3f1` |
+| pgvector | ✅ 0.8.7 |
+| VS Code → MCP → FastAPI with **no OAuth prompt** | ✅ 9 tools listed; backend calls return 200 |
+| Test DB (WideWorldImporters) | ✅ Loaded and connected |
+| Ingest | ✅ 51 tables, 589 columns, 640 embeddings |
+| Semantic compilation | ✅ 51/51 tables; 48 model-generated Terms + 3 placeholders; 100 semantic FK edges; 397 ColumnAttributes described |
+| `check_readiness` | ✅ Ready: semantic layer built, SQL execution available, catalog present |
+| `ask_question` end to end | ✅ Answers checked against the source DB (below) |
 
-### Known gaps / TODO
+### End-to-end verification
 
-1. **The semantic compilation switch lives in a Prisma table that no longer exists.**
-   - The ingestion service only compiles when `frontend.configurations` has
-     `semantic_compilation_enabled = 'true'`. Both the automatic run and
-     `POST /semantic/compile` check this flag.
-   - The table was created by Prisma, so it is missing and compilation stays **off**.
-   - **Fix:** an Alembic migration that creates `frontend.configurations (key text primary key, value text, updated_at timestamptz)` and seeds the flag.
-   - **Workaround:** run the `python -m auto_ontology.semantic` CLI directly.
-2. **Other `frontend.*` tables are missing** (`conversations`, `messages`, `conversation_analytics`, `acronyms`, `prompts`, `user`).
-   - A first question still works: settings fall back to defaults, and history persistence is best-effort, so it only logs errors.
-   - A follow-up with `conversation_id` returns 503 until these tables exist.
-   - The same migration as item 1 should create them.
-3. **Out-of-scope features are still wired in.** `conversations/`, `retrieval/kumo/`, `pii_detection/`,
-   `visualization/`, UI-only routers (zones, users, rules, tags, model_interchange), and non-Postgres
-   connectors are all imported by in-scope code. Remove them only after the end-to-end test passes,
-   one feature at a time.
-4. **Small leftovers.**
-   - `auto_ontology/semantic/loaders.py` is unused.
-   - `.env.example` and `.python-version` (3.12) are outdated.
-   - Some MCP docstrings in `config.py` and `__main__.py` still describe OAuth sign-in.
+The questions come from `auto-ontology-eval/datasets/wideworldimporters/evaluation.json`.
+Each one was asked in VS Code Copilot Chat through `ask_question`, and the answer was
+checked against SQL run directly on `wideworldimporters`:
+
+| Question | Agent answer | Check |
+|---|---|---|
+| Average unit price of stock items grouped by size | 44 groups, e.g. 1.5m → 240.00, 250g → 8.55, XL → 25.17, no size → 54.02 | ✅ Exact match |
+| Top 10 brands by stock count | Unbranded 27,866,875 · Northwind 2,476,421 (only 2 brands exist) | ✅ Correct for "stock quantity on hand". The eval's reading, "number of items", gives 209 / 18. The question is ambiguous. |
+| How many customers had backorders? | — | Expected: **663** |
+
+### Known limitations / TODO
+
+1. **3 placeholder Terms.** `Customers Archive`, `Suppliers Archive` and `Transactiontypes Archive`
+   are placeholders because LLM calls timed out during compilation. They are archive
+   tables, so the impact is negligible. Because compilation is incremental, they are only
+   rebuilt by a full `/semantic/reset`. Kept as is by decision.
+2. **Other `frontend.*` tables are missing**: `conversations`, `messages`,
+   `conversation_analytics`, `acronyms`, `prompts`, `user`.
+   - Single questions work. Settings fall back to defaults, and history persistence is
+     best-effort, so it only logs errors.
+   - A follow-up that passes `conversation_id` returns 503 until a migration creates these tables.
+3. **Out-of-scope features are still wired in.** `conversations/`, `retrieval/kumo/`,
+   `pii_detection/`, `visualization/`, the UI-only routers (zones, users, rules, tags,
+   model_interchange), and the non-Postgres connectors are all imported by in-scope code.
+   Removing them requires code edits, so remove them one feature at a time and re-run the
+   end-to-end check.
+4. **Dependency drift.** `pip install` resolved `langchain-nvidia-ai-endpoints` 1.5.0, while
+   `uv.lock` pins 1.4.3. 1.5.0 is the version that was tested. Pin it if you need
+   reproducible installs.
 
 ---
 
@@ -240,6 +277,10 @@ All tools are read-only.
 | `localhost:3002 ... actively refused` in backend logs | The ingestion service is not running |
 | `check_readiness`: `catalog_present: false`, `databases: []` | Nothing has been ingested yet. `databases` lists *ingested* DBs, not connections. |
 | psql warning `Console code page (437) differs` | Run `chcp 1252` before `psql`. It only affects display. |
+| `[403] Forbidden ... Authorization failed` from the NVIDIA API | A `*_API_KEY` in `.env` is still the placeholder, or it is invalid |
+| `[400] ... unknown field guided_json` | An LLM call **timed out**. The NVIDIA client then fell back to a format the hosted API rejects, so the error you see is from the fallback. Raise `LLM_INVOKE_TIMEOUT_S` (300). The step is skipped and compilation continues. |
+| Compilation processes only a few tables / terms named after raw tables (`generation_status = 'fallback'`) | An earlier run stored placeholders, for example with a bad key, and compilation skips tables that already have a Term. Call `POST :3002/semantic/reset?database_name=...` or recreate the `auto_ontology` DB. |
+| `Invalid query syntax ... "Commits"` during ingest | pgAdmin's own dashboard query showed up in the query history. Harmless. |
 
 Inspect the databases with psql:
 

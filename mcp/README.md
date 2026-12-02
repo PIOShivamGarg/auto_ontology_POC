@@ -6,73 +6,85 @@ SPDX-License-Identifier: Apache-2.0
 
 # auto-ontology-mcp
 
-An [MCP](https://modelcontextprotocol.io) server for
-[Auto-Ontology](https://github.com/NVIDIA/auto-ontology). It lets any
-MCP-capable agent — Cursor, Claude Desktop, an internal agent — ask questions in
-natural language about the data an Auto-Ontology deployment is connected to, and inspect the
-semantic layer behind the answers.
+An [MCP](https://modelcontextprotocol.io) server for this standalone Auto Ontology
+POC. Any MCP-capable agent, such as VS Code Copilot Chat, Cursor or Claude Desktop,
+can use it to ask natural-language questions about the connected database and to
+inspect the semantic layer behind the answers.
+
+See the [project README](../README.md) for the full setup: backend, ingestion
+service, database, and `.env`.
+
+## How auth works here
+
+- **MCP clients connect without signing in.** There is no OAuth and no Dynamic
+  Client Registration.
+- **The MCP server calls the FastAPI backend directly as one static service
+  account.** Every request carries two headers:
+  - `x-api-key: $AUTO_ONTOLOGY_API_KEY`
+  - `x-auto-ontology-user-id: $AUTO_ONTOLOGY_USER_ID`
+
+  `auto_ontology_mcp/auto_ontology_auth.py` adds them.
+- **The backend middleware (`auto_ontology/server/api_key.py`)** rejects a missing or
+  wrong key with 401, and pins the user id to the service account.
 
 ## Install and run
 
-`uvx` fetches, builds, and runs it straight from the repository, so there is
-nothing to clone:
+From the project root, with the venv active:
 
-```sh
-uvx --from "git+https://github.com/NVIDIA/auto-ontology.git#subdirectory=mcp" auto-ontology-mcp
+```powershell
+pip install -e ./mcp
+python -m auto_ontology_mcp      # listens on http://localhost:3003/mcp
 ```
 
-From a checkout of this directory, `uvx --from . auto-ontology-mcp` does the same.
+Run it from the project root so it loads the same `.env` as the backend.
 
-> [!NOTE]
-> The MCP package installs from GitHub. `uvx auto-ontology-mcp` on its own
-> resolves only once the package is published to PyPI.
-
-Run one server; people log in through it. The URL of your Auto-Ontology deployment is the
-only thing it needs to be told:
-
-```sh
-AUTO_ONTOLOGY_API_URL=https://auto_ontology.example.com auto-ontology-mcp
-```
+| Variable | Default | Purpose |
+|---|---|---|
+| `AUTO_ONTOLOGY_API_KEY` | *(required)* | Shared secret; must match the backend |
+| `AUTO_ONTOLOGY_USER_ID` | `mcp-service-account` | Caller id recorded by the backend |
+| `AUTO_ONTOLOGY_API_URL` | `http://localhost:3001` | FastAPI backend |
+| `AUTO_ONTOLOGY_MCP_HOST` / `AUTO_ONTOLOGY_MCP_PORT` | `0.0.0.0` / `3003` | Bind address |
+| `AUTO_ONTOLOGY_MCP_TIMEOUT_S` | `30` | Timeout for catalog and glossary reads |
+| `AUTO_ONTOLOGY_MCP_CHAT_TIMEOUT_S` | `900` | Timeout for one `ask_question` run |
+| `AUTO_ONTOLOGY_OPENAPI_SPEC` | packaged `auto-ontology-api.json` | Override the spec the tools are generated from |
 
 ## Connect a client
 
-In Cursor (`~/.cursor/mcp.json`) or Claude Desktop
-(`claude_desktop_config.json`), point at the URL. There are no credentials in the
-config:
+VS Code, in `.vscode/mcp.json`:
 
 ```json
 {
-  "mcpServers": {
-    "auto-ontology": {
-      "url": "https://auto-ontology-mcp.example/mcp"
-    }
+  "servers": {
+    "auto-ontology": { "type": "http", "url": "http://localhost:3003/mcp" }
   }
 }
 ```
 
-The client offers to sign in, the user gets Auto-Ontology's normal login page, and every
-call afterwards runs as that person.
+Cursor or Claude Desktop:
 
-Then ask something like *"what does Auto-Ontology mean by an active customer, and how many
-were there last quarter?"*
+```json
+{ "mcpServers": { "auto-ontology": { "url": "http://localhost:3003/mcp" } } }
+```
+
+No credentials go in the client config.
 
 ## Tools
 
-`ask_question` is the one that answers questions: it runs Auto-Ontology's text-to-SQL agent
-and returns the answer, the SQL it ran, and the rows. The rest — `search_terms`,
-`describe_table`, `check_answerable` and friends — let an agent learn the
-vocabulary and check its assumptions first.
+| Tool | Purpose |
+|---|---|
+| `ask_question` | Runs the text-to-SQL agent and returns the answer, the SQL it ran, and the rows |
+| `check_readiness` | Whether the deployment can answer at all: catalog ingested, DB connection (including `.env` `CONNECTION_STRINGS`), semantic layer built |
+| `check_answerable` | Cheap check that the semantic layer covers a question |
+| `search_terms`, `get_term` | Look up business terms |
+| `get_term_columns`, `get_term_sql_attributes`, `get_sql_attribute` | Columns and reviewed SQL behind a term |
+| `describe_table` | What a table means |
 
-Every tool reads, and every tool works through the semantic layer: there is none
-for browsing databases, schemas, or raw columns. Nothing here modifies the
-glossary, the catalog, or the underlying databases.
+Every tool is read-only and works through the semantic layer. No tool browses
+raw databases, schemas or columns.
 
-## Notes
+## OpenAPI spec
 
-This server is a plain HTTP client of the Auto-Ontology API, so it needs no database
-credentials and can run anywhere that can reach your deployment. It holds no
-credentials of its own either — Auto-Ontology signs each caller in — so it never has more
-access than the person calling it.
-
-Full documentation — all configuration variables, the complete tool list, and how
-to extend it — is in [`docs/mcp.md`](../docs/mcp.md).
+`auto_ontology_mcp/auto-ontology-api.json` is the only copy of the spec in this project.
+The tools are generated from it at startup. If backend routes change, update it
+by hand together with `tools.py`. The server refuses to start if a curated operation
+is missing from the spec.

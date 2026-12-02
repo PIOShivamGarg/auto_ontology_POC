@@ -4,20 +4,11 @@
 
 """Settings for the Auto Ontology MCP server, read from the environment.
 
-The server talks to the **public** Auto Ontology API, not to the Python services behind
-it: those are ClusterIP-only and reachable solely through the Next.js proxy,
-which is where authentication and permission checks live. So all it needs is the
-base URL of a Auto Ontology deployment.
-
-It holds no credential of its own, and there is no setting that would give it
-one. Callers sign in against Auto Ontology itself — the same login page and the same SSO
-behind it that they would meet in a browser — and every call then runs as the
-person who signed in, with exactly their permissions. Nothing to mint, paste, or
-share, and no way to configure a single identity that everybody silently
-inherits.
-
-That leaves ``AUTO_ONTOLOGY_API_URL`` as the only setting most deployments touch. Pointing
-at a laptop's stack or at a production instance differs only in that value.
+In this standalone project there is no Next.js gateway: the server calls the
+FastAPI backend directly (``AUTO_ONTOLOGY_API_URL``, default port 3001) and
+authenticates as one static service account. The credential itself
+(``AUTO_ONTOLOGY_API_KEY`` and ``AUTO_ONTOLOGY_USER_ID``) is read by
+``auto_ontology_auth.CallerAuth``, not here. MCP clients connect without signing in.
 """
 
 from __future__ import annotations
@@ -63,10 +54,8 @@ class Settings:
     port: int
     timeout_s: float
     chat_timeout_s: float
-    # Where callers reach this server, as opposed to where it binds. Clients are
-    # told to come back here after signing in, and they check that the address
-    # the server names for itself is the one they dialled — so a bind address
-    # that is not how anyone addresses it needs this set explicitly.
+    # Where callers reach this server, as opposed to where it binds. Only used
+    # in the startup log now that there is no OAuth redirect to build from it.
     public_url: str = ""
 
 
@@ -97,7 +86,7 @@ def _port(name: str, default: int) -> int:
 
 
 def _public_url(host: str, port: int) -> str:
-    """Where callers reach this server, for sign-in redirects and metadata."""
+    """Where callers reach this server (logged at startup)."""
     raw = (os.environ.get("AUTO_ONTOLOGY_MCP_PUBLIC_URL") or "").strip()
     if raw:
         return raw.rstrip("/")

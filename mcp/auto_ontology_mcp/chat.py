@@ -135,9 +135,9 @@ async def _raise_for_status(response: httpx.Response) -> None:
 
     if response.status_code in (401, 403):
         raise ToolError(
-            "Auto Ontology rejected the credentials for this question. Sign in again, "
-            "and check that the account is allowed to use chat. "
-            f"({detail})"
+            "Auto Ontology rejected the MCP server's API key for this question. "
+            "Make sure AUTO_ONTOLOGY_API_KEY is identical for the MCP server and "
+            f"the backend. ({detail})"
         )
     if response.status_code == 409:
         # Either the semantic layer was never built, or this conversation

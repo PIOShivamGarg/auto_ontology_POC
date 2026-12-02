@@ -5,21 +5,18 @@
 """Auto Ontology MCP server entrypoint.
 
 Exposes the Auto Ontology semantic layer to any MCP-capable agent harness. It holds no
-database connections, no model configuration, and no credentials: it is an HTTP
-client of the public Auto Ontology API and needs only the URL of a Auto Ontology deployment, so it
-runs equally well beside one or on a laptop far away from it.
+database connections and no model configuration: it is an HTTP client of the
+FastAPI backend, which it calls as one static service account.
 
-Usage::
+Usage (from the project root, so the shared ``.env`` is loaded)::
 
-    export AUTO_ONTOLOGY_API_URL=https://auto_ontology.example.com
-    auto-ontology-mcp
+    python -m auto_ontology_mcp
 
-Without installing anything::
+Required in ``.env``: ``AUTO_ONTOLOGY_API_KEY`` (same value as the backend's).
+Optional: ``AUTO_ONTOLOGY_API_URL`` (default http://localhost:3001),
+``AUTO_ONTOLOGY_USER_ID`` (default mcp-service-account).
 
-    uvx --from auto-ontology-mcp auto-ontology-mcp
-
-Callers sign in against Auto Ontology itself in a browser, so there is nothing to give the
-server up front and nothing for a user to mint by hand.
+MCP clients connect to http://localhost:3003/mcp without signing in.
 """
 
 from __future__ import annotations
