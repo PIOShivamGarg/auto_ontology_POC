@@ -1,0 +1,227 @@
+=====================================================================
+ AUTO ONTOLOGY POC - COMMAND CHEAT SHEET
+ (Windows PowerShell, run from D:\Projects\auto_ontology_POC unless noted)
+=====================================================================
+
+Ports:   3001 = FastAPI backend
+         3002 = Ingestion service (ingest + semantic compilation)
+         3003 = MCP server  (VS Code connects to http://localhost:3003/mcp)
+Databases (local PostgreSQL 19):
+         auto_ontology      = project's own metadata (catalog, terms, embeddings)
+         wideworldimporters = test business data that questions are asked against
+
+
+---------------------------------------------------------------------
+ 1. DAILY USE - START EVERYTHING (3 terminals)
+---------------------------------------------------------------------
+
+Every terminal starts the same way:
+    cd D:\Projects\auto_ontology_POC
+    venv\Scripts\activate
+
+Terminal 1 - Backend (start first):
+    python -m auto_ontology.server
+
+Terminal 2 - Ingestion service:
+    python -m auto_ontology.ingestion_service
+    (On startup it ingests the DB in about 15 s, then compiles the semantic layer.
+     Compilation only processes tables that don't have a Term yet. The first full
+     compile of WWI took about 63 min.)
+
+Terminal 3 - MCP server:
+    python -m auto_ontology_mcp
+
+Stop any of them with:  Ctrl+C
+
+After you change .env or the code, restart the affected server.
+After a new migration, restart the backend and the ingestion service.
+
+
+---------------------------------------------------------------------
+ 2. VS CODE (Copilot Chat)
+---------------------------------------------------------------------
+
+File: .vscode\mcp.json
+    {
+      "servers": {
+        "auto-ontology": {
+          "type": "http",
+          "url": "http://localhost:3003/mcp"
+        }
+      }
+    }
+
+Open mcp.json and click "Start" above "auto-ontology".
+Open Copilot Chat in Agent mode. It should list 9 tools and show no OAuth prompt.
+
+Try in chat:
+    check_readiness tool chalao
+    ask_question: how many customers had backorders?          (expected: 663)
+    ask_question: calculate the average unit price of items in the stock grouped by size
+    ask_question: Identify the top 10 brands by stock count
+
+
+---------------------------------------------------------------------
+ 3. ONE-TIME SETUP (already done - for a fresh machine)
+---------------------------------------------------------------------
+
+Create the venv and install both packages:
+    python -m venv venv
+    venv\Scripts\activate
+    pip install -e .
+    pip install -e ./mcp
+
+.env:
+    copy .env.example .env
+    (then fill in POSTGRES_PASSWORD, CONNECTION_STRINGS, the 5 x *_API_KEY,
+     and AUTO_ONTOLOGY_API_KEY)
+
+Generate an API key for AUTO_ONTOLOGY_API_KEY:
+    python -c "import secrets; print(secrets.token_urlsafe(32))"
+
+URL-encode a password that has special characters (for CONNECTION_STRINGS):
+    python -c "from urllib.parse import quote; print(quote(input('password: '), safe=''))"
+    (@ -> %40, : -> %3A, / -> %2F)
+
+Create the empty metadata DB (pgAdmin, or psql):
+    & "C:\Program Files\PostgreSQL\19\bin\psql.exe" -U postgres -h localhost -c "CREATE DATABASE auto_ontology"
+
+Run migrations (creates the tables plus frontend.configurations with the compile flag ON):
+    python -m alembic upgrade head
+    python -m alembic current          (should print: b5e2d7a9c3f1 (head))
+
+
+---------------------------------------------------------------------
+ 4. PGVECTOR INSTALL (one time, Windows, ADMIN cmd - not PowerShell)
+---------------------------------------------------------------------
+
+    call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+    set "PGROOT=C:\Program Files\PostgreSQL\19"
+    cd /d %TEMP%
+    git clone --branch v0.8.7 https://github.com/pgvector/pgvector.git
+    cd pgvector
+    nmake /F Makefile.win
+    nmake /F Makefile.win install
+
+Verify (PowerShell):
+    & "C:\Program Files\PostgreSQL\19\bin\psql.exe" -U postgres -h localhost -c "select name, default_version from pg_available_extensions where name='vector'"
+
+
+---------------------------------------------------------------------
+ 5. LOAD TEST DATA - WideWorldImporters (one time)
+---------------------------------------------------------------------
+
+Needs the ..\auto-ontology-eval repo cloned next to this project.
+Run it from THIS project root so it uses THIS .env; the eval repo has its own
+.env with a different password. -X utf8 is required on Windows.
+
+    venv\Scripts\python -X utf8 -c "import sys, runpy; from dotenv import load_dotenv; load_dotenv('.env'); sys.argv=['seed_wwi.py','--database-name','wideworldimporters']; runpy.run_path('../auto-ontology-eval/scripts/seed/seed_wwi.py', run_name='__main__')"
+
+Then in .env:
+    CONNECTION_STRINGS=postgresql://postgres:<url-encoded-password>@localhost:5432/wideworldimporters
+
+Test questions with expected SQL:
+    ..\auto-ontology-eval\datasets\wideworldimporters\evaluation.json
+
+
+---------------------------------------------------------------------
+ 6. SEMANTIC LAYER - RECOMPILE / RESET
+---------------------------------------------------------------------
+
+Full reset and rebuild of the semantic layer (ingestion service must be running;
+takes about 1 hour; ask_question won't work meanwhile):
+    Invoke-RestMethod -Method Post "http://localhost:3002/semantic/reset?database_name=wideworldimporters"
+
+Trigger a compile pass (only processes tables without a Term):
+    Invoke-RestMethod -Method Post "http://localhost:3002/semantic/compile"
+
+Compile status:
+    Invoke-RestMethod "http://localhost:3002/semantic/status"
+
+Compile directly from the CLI, without the ingestion service:
+    python -m auto_ontology.semantic --database-name wideworldimporters
+
+NUCLEAR OPTION - wipe the auto_ontology DB completely (stop the backend and the
+ingestion service first, and close pgAdmin; this never touches wideworldimporters):
+    & "C:\Program Files\PostgreSQL\19\bin\psql.exe" -U postgres -h localhost -c "DROP DATABASE IF EXISTS auto_ontology WITH (FORCE)"
+    & "C:\Program Files\PostgreSQL\19\bin\psql.exe" -U postgres -h localhost -c "CREATE DATABASE auto_ontology"
+    python -m alembic upgrade head
+    (then start the backend and the ingestion service again; ingest and compile run automatically)
+
+
+---------------------------------------------------------------------
+ 7. CHECKS
+---------------------------------------------------------------------
+
+Backend health (no API key needed):
+    Invoke-RestMethod "http://localhost:3001/api/health"
+
+Backend call with the API key (reads the key from .env):
+    $key = (Select-String '^AUTO_ONTOLOGY_API_KEY=' .env).Line.Split('=',2)[1]
+    Invoke-RestMethod "http://localhost:3001/api/connections/source" -Headers @{ "x-api-key" = $key }
+    (returns True when the connection comes from .env CONNECTION_STRINGS)
+
+Is a port in use / a server running?
+    Test-NetConnection localhost -Port 3001
+    Test-NetConnection localhost -Port 3002
+    Test-NetConnection localhost -Port 3003
+
+Import smoke test (does all the code load?):
+    python -c "import auto_ontology.server.__main__, auto_ontology.ingestion_service.__main__, auto_ontology_mcp.server; print('OK')"
+
+
+---------------------------------------------------------------------
+ 8. POSTGRES (psql)
+---------------------------------------------------------------------
+
+Open a DB (run "chcp 1252" first in cmd to avoid the code-page warning):
+    & "C:\Program Files\PostgreSQL\19\bin\psql.exe" -U postgres -h localhost -d auto_ontology
+    & "C:\Program Files\PostgreSQL\19\bin\psql.exe" -U postgres -h localhost -d wideworldimporters
+    (in cmd, drop the leading "& ")
+
+Useful inside psql:
+    \l                                   list databases
+    \dt                                  list tables
+    \dn                                  list schemas
+    \c wideworldimporters                switch DB
+    \q                                   quit
+    select * from alembic_version;                                   -- migration version
+    select generation_status, count(*) from term group by 1;         -- generated vs placeholder terms
+    select count(*) from catalog_table;                              -- ingested tables (51)
+    select * from frontend.configurations;                           -- compile flag
+    select count(*) from sales.orders;                               -- (in WWI) 73595
+
+
+---------------------------------------------------------------------
+ 9. COMMON ERRORS -> FIX
+---------------------------------------------------------------------
+
+OAuth / "Dynamic Client Registration" popup in VS Code
+    -> server.py must not pass auth= to FastMCP.from_openapi
+
+401 from the backend
+    -> AUTO_ONTOLOGY_API_KEY must match for both servers; start both from the project root
+
+failed to resolve host '...@localhost'
+    -> the password has @ in it; write it as %40 in CONNECTION_STRINGS
+
+password authentication failed for user "user"
+    -> CONNECTION_STRINGS still holds the example value
+
+Worker init failed / PoolTimeout
+    -> the source DB in CONNECTION_STRINGS is unreachable
+
+localhost:3002 actively refused
+    -> the ingestion service isn't running
+
+[403] Forbidden Authorization failed (NVIDIA)
+    -> a *_API_KEY in .env is a placeholder or invalid
+
+[400] unknown field guided_json
+    -> really an LLM timeout; set LLM_INVOKE_TIMEOUT_S=300 (already set). The step is skipped and the run continues.
+
+Compile processes only a few tables / "fallback" terms
+    -> an old placeholder run left Terms behind; run the reset in section 6
+
+Invalid query syntax ... "Commits" during ingest
+    -> pgAdmin's dashboard query got into the query history; harmless
