@@ -180,6 +180,34 @@ Then in .env:
 Test questions with expected SQL:
     ..\auto-ontology-eval\datasets\wideworldimporters\evaluation.json
 
+ADDITIONAL DATABASES (already done) - Pagila (Postgres) + student_club (SQLite)
+
+Pagila: downloaded from https://github.com/devrimgunduz/pagila (pagila-schema.sql,
+pagila-data.sql), loaded into a Postgres database named "pagila". Before loading,
+payment's 55 monthly partitions were merged into one plain "payment" table and its
+3 foreign keys were added back. The demo film_embedding table was dropped.
+Result: 15 tables, 7 views, 21 foreign keys.
+    Check: & "C:\Program Files\PostgreSQL\19\bin\psql.exe" -U postgres -h localhost -d pagila -c "\dt"
+
+student_club: from the BIRD Mini-Dev package (all 11 BIRD SQLite DBs, ~763 MB):
+    cd ..\auto-ontology-eval
+    ..\auto_ontology_POC\venv\Scripts\python -X utf8 scripts\seed\seed_bird.py --splits mini-dev --no-write-env
+    File: ..\auto-ontology-eval\datasets\bird\dev\student_club\student_club.sqlite
+    (8 tables, 8 foreign keys, 2.5 MB)
+    Questions: ..\auto-ontology-eval\datasets\bird\evaluation.json (db_id = student_club)
+
+.env (comma-separated; passwords URL-encoded):
+    CONNECTION_STRINGS=postgresql://postgres:<pw>@localhost:5432/wideworldimporters,postgresql://postgres:<pw>@localhost:5432/pagila,sqlite:///D:/Projects/auto-ontology-eval/datasets/bird/dev/student_club/student_club.sqlite
+
+After changing CONNECTION_STRINGS, restart the backend and the ingestion service.
+Ingestion picks up the new databases; compilation only processes tables without a
+Term, so already-compiled databases are not redone.
+
+Sample questions with known answers:
+    student_club: What is the highest amount of budget spend for an event?   -> 327.07
+    student_club: What is the total amount of money spent for food?          -> 1234.73
+    pagila:       Which film category earned the most rental revenue?        -> Action (26505.44)
+
 
 ---------------------------------------------------------------------
  7. SEMANTIC LAYER - RECOMPILE / RESET
@@ -304,3 +332,7 @@ UI looks broken / old version after an update
 UI keeps asking for the API key
     -> the key is wrong, or the browser blocks sessionStorage; paste the exact
        AUTO_ONTOLOGY_API_KEY value from .env
+
+SQLite database not found: \D:\...
+    -> old connector build; sqlite.py now strips the slash before a Windows drive letter.
+       Use the form sqlite:///D:/path/to/db.sqlite

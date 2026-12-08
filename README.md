@@ -167,6 +167,49 @@ venv\Scripts\python -X utf8 -c "import sys, runpy; from dotenv import load_doten
 `..\auto-ontology-eval\datasets\wideworldimporters\evaluation.json` holds 41 test
 questions with expected SQL.
 
+### 6. Additional source databases (Pagila on Postgres, student_club on SQLite)
+
+The backend queries several databases at once. List them comma-separated in
+`CONNECTION_STRINGS`; the agent picks the database that holds the tables a question
+needs. Two more databases are configured next to WWI:
+
+| Database | Engine | Content | Size |
+|---|---|---|---|
+| `pagila` | PostgreSQL | DVD rental business: customers, films, actors, rentals, payments, stores, staff | 15 tables, 7 views, 21 foreign keys |
+| `student_club` | SQLite (BIRD Mini-Dev) | A club's members, events, attendance, budgets, expenses, income | 8 tables, 8 foreign keys |
+
+**Pagila** ([devrimgunduz/pagila](https://github.com/devrimgunduz/pagila)) is loaded with `psql`
+into a database named `pagila`. The upstream dump splits `payment` into 55 monthly
+partitions, and each one would show up in the catalog as a separate table, so
+before loading:
+- the partition statements are removed and `payment` is created as a plain table;
+- every partition's `COPY` is redirected into `payment` (all 51,061 rows kept);
+- the three `payment` foreign keys (customer, rental, staff) are added back.
+
+The demo `film_embedding` table, which needs pgvector, is dropped. Environment-configured
+connections cannot carry a table filter, so this is done in the data rather than in
+the connection.
+
+**student_club** comes from the BIRD Mini-Dev package, downloaded with the eval
+repo's seeder (all 11 BIRD SQLite databases, about 763 MB from Google Drive; the
+Aliyun mirror is not reachable from this network):
+
+```powershell
+cd ..\auto-ontology-eval
+..\auto_ontology_POC\venv\Scripts\python -X utf8 scripts\seed\seed_bird.py --splits mini-dev --no-write-env
+```
+
+The 48 `student_club` questions with expected SQL are in
+`..\auto-ontology-eval\datasets\bird\evaluation.json` (`db_id = "student_club"`).
+
+```ini
+CONNECTION_STRINGS=postgresql://postgres:<pw>@localhost:5432/wideworldimporters,postgresql://postgres:<pw>@localhost:5432/pagila,sqlite:///D:/Projects/auto-ontology-eval/datasets/bird/dev/student_club/student_club.sqlite
+```
+
+The SQLite connector (`auto_ontology/connectors/sqlite.py`) was fixed for Windows
+paths: `sqlite:///D:/...` used to resolve to `\D:\...` and fail with "SQLite
+database not found".
+
 ---
 
 ## Running

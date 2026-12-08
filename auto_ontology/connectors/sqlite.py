@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -56,6 +57,10 @@ def _sqlite_path_from_connection_string(connection_string: str) -> Path:
         path = unquote(parsed.path)
         if not path:
             raise ValueError(f"Invalid SQLite connection string: {connection_string!r}")
+        # Windows: sqlite:///D:/dir/db.sqlite parses to "/D:/dir/db.sqlite";
+        # drop the slash in front of the drive letter or the path never resolves.
+        if re.match(r"^/[A-Za-z]:[/\\]", path):
+            path = path[1:]
         return Path(path)
     return Path(connection_string)
 
