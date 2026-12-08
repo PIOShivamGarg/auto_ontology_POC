@@ -223,6 +223,19 @@ table.cols tr.flash td { animation: flash 2s ease-out; }
 .attr-card { padding: 14px 16px; margin-bottom: 10px; }
 .attr-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .attr-head .name { font-weight: 600; flex: 1; min-width: 160px; }
+.rel-grid { display: grid; grid-template-columns: 1fr 1fr; }
+.rel-col { padding: 14px 18px; min-width: 0; }
+.rel-col + .rel-col { border-left: 1px solid var(--border); }
+.rel-head { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em;
+  margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
+.rel-row { display: flex; align-items: center; gap: 6px; padding: 7px 0; border-bottom: 1px solid var(--border);
+  flex-wrap: wrap; font-size: 13px; }
+.rel-row:last-child { border-bottom: 0; }
+.rel-row .arrow { color: var(--muted); }
+.rel-row .colref { font-family: var(--mono); font-size: 12px; color: var(--text-2); }
+.fk-link { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; font: 11px var(--mono);
+  color: var(--accent); cursor: pointer; }
+.fk-link:hover { text-decoration: underline; }
 pre.sql { font: 12px/1.5 var(--mono); background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
   padding: 10px 12px; margin: 10px 0 0; white-space: pre-wrap; word-break: break-word; }
 
@@ -251,6 +264,8 @@ code { font: 12px var(--mono); background: var(--hover); padding: 1px 5px; borde
   .pane { border-right: 0; border-bottom: 1px solid var(--border); max-height: 45vh; }
   .page { padding: 16px; }
   table.cols th:nth-child(3), table.cols td:nth-child(3) { display: none; }
+  .rel-grid { grid-template-columns: 1fr; }
+  .rel-col + .rel-col { border-left: 0; border-top: 1px solid var(--border); }
 }
 </style>
 </head>
@@ -427,8 +442,66 @@ const cache = {
   catalog: null,   // Promise<[db{..., schemas:[schema{..., tables:[]}]}]>
   terms: null,     // Promise<term[]>
   columns: {},     // tableId -> Promise<column[]>
-  reset() { this.catalog = null; this.terms = null; this.columns = {}; },
+  relations: {},   // tableId -> Promise<{out, inc, fkByColumn}>
+  reset() { this.catalog = null; this.terms = null; this.columns = {}; this.relations = {}; },
 };
+/*
+  Join relations of one table, built from each column's exploration details
+  (/api/exploration/columns/{id}/details): `foreign_key_column` is the column
+  this one points to, `referencing_columns` are the columns pointing at it.
+  These carry the direction; /api/exploration/edges does not (its pairs are
+  normalised to min/max table id), so it cannot tell which side holds the key.
+  Returns { out, inc, fkByColumn }: out/inc rows are { table, fromCol, toCol },
+  fkByColumn maps a column name of this table to [{ table, column }].
+*/
+function tableRelations(t, cols) {
+  if (!cache.relations[t.id]) {
+    cache.relations[t.id] = (async () => {
+      const dbs = await loadCatalog();
+      const byId = new Map();
+      dbs.forEach((db) => db.schemas.forEach((s) => s.tables.forEach((x) => byId.set(x.id, x))));
+      const details = await Promise.all(cols.map((c) =>
+        api("GET", `/api/exploration/columns/${c.id}/details`).then((r) => ({ col: c, d: r.data || {} }))));
+      const out = [], inc = [], fkByColumn = new Map();
+      for (const { col, d } of details) {
+        const fk = d.foreign_key_column;
+        const target = fk && byId.get(fk.table_id);
+        if (target) {
+          out.push({ table: target, fromCol: col.column_name, toCol: fk.name });
+          if (!fkByColumn.has(col.column_name)) fkByColumn.set(col.column_name, []);
+          fkByColumn.get(col.column_name).push({ table: target, column: fk.name });
+        }
+        for (const ref of d.referencing_columns || []) {
+          const source = byId.get(ref.table_id);
+          if (source) inc.push({ table: source, fromCol: ref.name, toCol: col.column_name });
+        }
+      }
+      const byName = (a, b) => (a.table.name + "." + a.fromCol).localeCompare(b.table.name + "." + b.fromCol);
+      return { out: out.sort((a, b) => a.fromCol.localeCompare(b.fromCol)), inc: inc.sort(byName), fkByColumn };
+    })().catch((e) => { delete cache.relations[t.id]; throw e; });
+  }
+  return cache.relations[t.id];
+}
+const relTypeBadge = () => h("span", { class: "badge accent", title: "Foreign key (declared or inferred by compilation)" }, "FK");
+
+function renderRelationships(box, countEl, t, rel) {
+  countEl.textContent = rel.out.length + rel.inc.length;
+  const tableChip = (x) => h("span", { class: "chip", title: `Open ${x.schema.schema_name}.${x.name}`, onclick: () => go(tableHash(x)) },
+    icon("table", "ic"), " ", x.name);
+  const outRow = (r) => h("div", { class: "rel-row" },
+    h("span", { class: "colref" }, r.fromCol), h("span", { class: "arrow" }, "→"),
+    tableChip(r.table), h("span", { class: "colref" }, `.${r.toCol}`), relTypeBadge());
+  const incRow = (r) => h("div", { class: "rel-row" },
+    tableChip(r.table), h("span", { class: "colref" }, `.${r.fromCol}`), h("span", { class: "arrow" }, "→"),
+    h("span", { class: "colref" }, `${t.name}.${r.toCol}`), relTypeBadge());
+  fill(box, h("div", { class: "rel-grid" },
+    h("div", { class: "rel-col" },
+      h("div", { class: "rel-head" }, "References", h("span", { class: "count" }, rel.out.length)),
+      rel.out.length ? rel.out.map(outRow) : h("div", { class: "muted small" }, "This table does not point to other tables.")),
+    h("div", { class: "rel-col" },
+      h("div", { class: "rel-head" }, "Referenced by", h("span", { class: "count" }, rel.inc.length)),
+      rel.inc.length ? rel.inc.map(incRow) : h("div", { class: "muted small" }, "No other table points to this one."))));
+}
 function loadCatalog() {
   if (!cache.catalog) {
     cache.catalog = (async () => {
@@ -789,6 +862,9 @@ async function renderTable(content, t, focusColumnId) {
   const updateStatus = () => { clear(status).append(statusBadge(hasText(t.description), t.description_certified)); refreshDot(t); };
   const colsCard = h("div", { class: "card" }, h("div", { class: "card-pad" }, skeleton(6)));
   const colCount = h("span", { class: "count" }, t.columns_count ?? "");
+  const relBox = h("div", { class: "card" }, h("div", { class: "card-pad" }, skeleton(3)));
+  const relCount = h("span", { class: "count" }, "…");
+  let fkByColumn = new Map();
   const filter = h("input", { class: "field", type: "text", placeholder: "Filter columns…" });
   let missingOnly = false;
   const seg = h("div", { class: "seg" });
@@ -812,11 +888,17 @@ async function renderTable(content, t, focusColumnId) {
           onChange: async (v) => { await patchNode(t.id, { description_certified: v }); t.description_certified = v; updateStatus(); } })),
       inlineEdit({ value: t.description, label: "Table description",
         onSave: async (v) => { await patchNode(t.id, { description: v }); t.description = v; updateStatus(); } })),
+    h("div", { class: "section-title" }, "Relationships", relCount,
+      h("span", { class: "small muted", style: "font-weight:400" }, "how this table joins to others")),
+    relBox,
     h("div", { class: "section-title" }, "Columns", colCount),
     h("div", { class: "toolbar" }, filter, seg),
     colsCard));
 
   let cols = [];
+  const fkLinks = (colName) => (fkByColumn.get(colName) || []).map((ref) => h("div", { class: "fk" },
+    h("span", { class: "fk-link", title: `Foreign key to ${ref.table.schema.schema_name}.${ref.table.name}`,
+      onclick: () => go(tableHash(ref.table)) }, `→ ${ref.table.name}.${ref.column}`)));
   function draw() {
     const q = filter.value.trim().toLowerCase();
     const shown = cols.filter((c) => (!q || c.column_name.toLowerCase().includes(q) || (c.description || "").toLowerCase().includes(q))
@@ -827,7 +909,8 @@ async function renderTable(content, t, focusColumnId) {
         h("th", { style: "width:120px" }, "Type"), h("th", { style: "width:130px" }, "Certified"))),
       h("tbody", {}, shown.map((c) => {
         const tr = h("tr", { id: `col-${c.id}` },
-          h("td", {}, h("div", { class: "col-name" }, c.column_name), h("div", { class: "col-pos" }, `#${c.ordinal_position ?? ""}`)),
+          h("td", {}, h("div", { class: "col-name" }, c.column_name), h("div", { class: "col-pos" }, `#${c.ordinal_position ?? ""}`),
+            fkLinks(c.column_name)),
           h("td", {},
             inlineEdit({ value: c.description, label: `${c.column_name} description`,
               onSave: async (v) => { await patchNode(c.id, { description: v }); c.description = v; } }),
@@ -844,6 +927,18 @@ async function renderTable(content, t, focusColumnId) {
     cols = await loadColumns(t.id);
     colCount.textContent = cols.length;
     draw();
+    // Relationships need the column ids; a failure there only affects its own card.
+    try {
+      const rel = await tableRelations(t, cols);
+      fkByColumn = rel.fkByColumn;
+      renderRelationships(relBox, relCount, t, rel);
+      // Add the FK links to the rows already on screen (no redraw, so an open editor survives).
+      for (const c of cols) {
+        const row = document.getElementById(`col-${c.id}`);
+        const cell = row && row.querySelector("td");
+        if (cell && !cell.querySelector(".fk")) cell.append(...fkLinks(c.column_name));
+      }
+    } catch (e) { relCount.textContent = "!"; fill(relBox, h("div", { class: "card-pad" }, errorBox(e))); }
     if (focusColumnId) {
       const row = document.getElementById(`col-${focusColumnId}`);
       if (row) { row.classList.add("flash"); row.scrollIntoView({ block: "center" }); }

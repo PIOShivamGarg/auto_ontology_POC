@@ -236,8 +236,14 @@ editing. It needs only the backend running.
      and terms, the tables missing a description, and the terms waiting for review.
    - **Catalog**: a filterable database → schema → table tree. Each table has a status
      dot: green = certified, amber = missing description. Schema pages list their
-     tables with status. Table pages show the description and a columns grid with
-     data type, sample values, a **Missing description** filter, and Certified toggles.
+     tables with status. Table pages show:
+     - the description;
+     - **Relationships**: *References* are this table's foreign keys to other tables,
+       e.g. `customerid → customers.customerid`. *Referenced by* are other tables'
+       keys that point here. These are the join paths the agent uses when it builds
+       SQL, and each table chip opens that table;
+     - a columns grid with data type, sample values, a `→ table.column` link on every
+       foreign-key column, a **Missing description** filter, and Certified toggles.
    - **Terms**: filterable term list (All / Certified / Needs review). Each term shows
      its name and definition, mapped tables, column attributes and SQL attributes.
      Chips link to the underlying table or column.
@@ -252,7 +258,17 @@ editing. It needs only the backend running.
 **Certified** marks a description as checked by a person. Compilation only fills
 *blank* descriptions, and never touches certified ones.
 
-Under the hood it calls the same APIs that are listed in Swagger:
+Relationships come from `GET /api/exploration/columns/{id}/details`
+(`foreign_key_column` / `referencing_columns`). They include declared foreign keys
+and the ones compilation inferred. `GET /api/exploration/edges` is not used for
+this: it normalises each table pair to (min id, max id), so it cannot tell which
+side holds the key.
+
+To see how the agent built a particular answer, ask in Copilot Chat for the SQL and
+the reasoning. `ask_question` returns both: `sql`, and `reasoning` with one line per
+agent step.
+
+Under the hood the edits call the same APIs that are listed in Swagger:
 `PATCH /api/nodes/{id}`, `PATCH /api/terms/{id}`,
 `PATCH /api/terms/{id}/column-attributes/{attr_id}` and
 `PATCH /api/sql-attributes/{id}`.

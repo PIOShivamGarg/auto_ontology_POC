@@ -56,6 +56,10 @@ File: .vscode\mcp.json
 Open mcp.json and click "Start" above "auto-ontology".
 Open Copilot Chat in Agent mode. It should list 9 tools and show no OAuth prompt.
 
+To see how the agent built an answer, add to your question:
+    "show the SQL and the reasoning steps"
+(ask_question returns the SQL it ran and one line per agent step.)
+
 Try in chat:
     Run the check_readiness tool
     ask_question: how many customers had backorders?          (expected: 663)
@@ -80,8 +84,14 @@ Pages (left sidebar):
     Catalog    database > schema > table tree with a filter box
                dot colours: green = certified, amber = missing description
                schema page = its tables with status
-               table page  = table description + columns grid (type, sample values,
-                             "Missing description" filter, Certified toggles)
+               table page  = table description
+                             + Relationships: "References" (this table's foreign keys,
+                               e.g. customerid -> customers.customerid) and
+                               "Referenced by" (other tables pointing here); these are
+                               the joins the agent uses when it builds SQL
+                             + columns grid (type, sample values, "-> table.column" link on
+                               foreign-key columns, "Missing description" filter,
+                               Certified toggles)
     Terms      term list with filter + All / Certified / Needs review
                term page = name, definition, mapped tables, column attributes,
                            SQL attributes (chips link to the table / column)
