@@ -2,25 +2,28 @@
 
 A standalone extraction of the core question-answering stack from NVIDIA's
 [Auto Ontology](https://github.com/PioManojDatt/auto-ontology) (fork of the NVIDIA project).
-Only three parts are kept:
+It contains:
 
 1. **Ontology generation.** Catalog ingest plus semantic compilation (business terms mapped onto real columns).
 2. **ReAct text-to-SQL agent.** Answers natural-language questions with SQL over the connected database.
 3. **MCP server.** Exposes the agent to MCP clients such as VS Code Copilot Chat.
+4. **Definitions UI.** A lightweight page served by the backend at `/ui` for viewing and
+   editing the descriptions of schemas, tables, columns and terms.
 
-The original Next.js frontend, Better Auth / OAuth, browser UI and Prisma are **removed**.
+The original Next.js frontend, Better Auth / OAuth and Prisma are **removed**. The
+Definitions UI replaces only the original dashboard's definition-editing screens.
 
 ---
 
 ## Architecture
 
 ```
-VS Code Copilot Chat / MCP client
-        │   (no sign-in)
-        ▼
-MCP server            :3003   python -m auto_ontology_mcp
-        │   x-api-key + x-auto-ontology-user-id
-        ▼
+VS Code Copilot Chat / MCP client          Browser: Definitions UI (/ui), Swagger (/docs)
+        │   (no sign-in)                          │   x-api-key (entered once per tab)
+        ▼                                         │
+MCP server            :3003                       │
+        │   x-api-key + x-auto-ontology-user-id   │
+        ▼                                         ▼
 FastAPI backend       :3001   python -m auto_ontology.server
         │                          │
         │   proxies ingest /        │  SQL
@@ -41,6 +44,8 @@ Postgres "auto_ontology" (catalog, glossary, pgvector embeddings)
 | Backend trust | Trusted `x-auto-ontology-user-id` from the private Next.js gateway | `auto_ontology/server/api_key.py` middleware: rejects requests without a valid `x-api-key` (401) and pins the user id to the service account. `/api/health` stays open. |
 | DB connections | Saved through the UI | `CONNECTION_STRINGS` in `.env` |
 | MCP `check_readiness` | Counted UI-saved connections only | Also recognises `.env`-configured connections (`/api/connections/source`) |
+| Editing definitions | Next.js dashboard pages (Data, Terms, Exploration) behind login | Definitions UI at `/ui`, plus Swagger at `/docs` with an **Authorize** button for `x-api-key`. Both call the same backend APIs. |
+| Settings / users tables | Created by Prisma (`frontend` schema) | Alembic creates the two the backend needs: `frontend.configurations` (compile flag) and `frontend."user"` (service account as admin, so edits are allowed) |
 | Tests | Present | Removed |
 
 ---
@@ -118,10 +123,16 @@ python -m alembic upgrade head
 ```
 
 This creates 40 tables and 1 view (`join_path_edge`) in `auto_ontology.public`,
-plus `frontend.configurations`. The original project's Prisma used to create
-that table. Migration `b5e2d7a9c3f1` creates it and sets
-`semantic_compilation_enabled = 'true'`; without that row the ingestion service never
-compiles. The expected head revision is `b5e2d7a9c3f1`. The `vdb` schema (pgvector
+plus two tables that the original project's Prisma used to create:
+
+- `frontend.configurations`, created by `b5e2d7a9c3f1`, with
+  `semantic_compilation_enabled = 'true'`. Without that row the ingestion service
+  never compiles.
+- `frontend."user"`, created by `c9d1e4f7a2b8`, with the service account
+  (`AUTO_ONTOLOGY_USER_ID`) as `admin`. Without it, every description edit is refused
+  with 403, because edits are permission-checked against this table.
+
+The expected head revision is `c9d1e4f7a2b8`. The `vdb` schema (pgvector
 embeddings) is created automatically on first ingest.
 
 ### 4. pgvector
@@ -212,9 +223,44 @@ Start the server from `mcp.json`. Then open Copilot Chat in **Agent** mode; it s
 
 All tools are read-only.
 
+### Definitions UI (`http://localhost:3001/ui`)
+
+This is a small, dependency-free page that the backend serves itself, so there is no
+Node.js and no separate server. It replaces the original dashboard's definition
+editing. It needs only the backend running.
+
+1. Open `http://localhost:3001/ui` and paste the `AUTO_ONTOLOGY_API_KEY` value from
+   `.env`. The key is kept only in that browser tab.
+2. Use the sidebar:
+   - **Overview**: counts plus definition coverage (described and certified) for tables
+     and terms, the tables missing a description, and the terms waiting for review.
+   - **Catalog**: a filterable database → schema → table tree. Each table has a status
+     dot: green = certified, amber = missing description. Schema pages list their
+     tables with status. Table pages show the description and a columns grid with
+     data type, sample values, a **Missing description** filter, and Certified toggles.
+   - **Terms**: filterable term list (All / Certified / Needs review). Each term shows
+     its name and definition, mapped tables, column attributes and SQL attributes.
+     Chips link to the underlying table or column.
+   - **Search** (top bar, **Ctrl+K**): searches terms, tables, columns and column
+     attributes. Use the arrow keys and Enter to open a result.
+3. Click any text to edit it in place. **Ctrl+Enter** saves (Enter for single-line
+   fields) and **Esc** cancels. Certified toggles save immediately. Changes apply right
+   away, and the agent uses them on the next question.
+   URLs are deep-linkable (`#/catalog/<schema>/<table>`, `#/terms/<id>`) and there is a
+   dark mode.
+
+**Certified** marks a description as checked by a person. Compilation only fills
+*blank* descriptions, and never touches certified ones.
+
+Under the hood it calls the same APIs that are listed in Swagger:
+`PATCH /api/nodes/{id}`, `PATCH /api/terms/{id}`,
+`PATCH /api/terms/{id}/column-attributes/{attr_id}` and
+`PATCH /api/sql-attributes/{id}`.
+Code: `auto_ontology/server/ui/index.html`.
+
 ---
 
-## Status (2026-12-02): working end to end ✅
+## Status (2026-12-08): working end to end ✅
 
 | Step | Status |
 |---|---|
@@ -222,7 +268,8 @@ All tools are read-only.
 | Backend API-key middleware | ✅ Verified: no or wrong key gets 401; a spoofed user id is overwritten; `/api/health` stays open |
 | Standalone codebase | ✅ All 296 modules import; every module is reachable from an entrypoint; tests removed |
 | venv + both packages installed | ✅ |
-| Metadata DB + Alembic migrations | ✅ Single head `b5e2d7a9c3f1` |
+| Metadata DB + Alembic migrations | ✅ Single head `c9d1e4f7a2b8` |
+| Definitions UI (`/ui`) + Swagger (`/docs`) | ✅ Edits of schema, table, column, term and column attribute verified (HTTP 200). The UI flow passed a 21-step headless browser (jsdom) run: overview, tree filter, table/schema/term pages, in-place edit and save, search keyboard navigation, theme. Checked visually in Edge. |
 | pgvector | ✅ 0.8.7 |
 | VS Code → MCP → FastAPI with **no OAuth prompt** | ✅ 9 tools listed; backend calls return 200 |
 | Test DB (WideWorldImporters) | ✅ Loaded and connected |
@@ -270,6 +317,8 @@ checked against SQL run directly on `wideworldimporters`:
 | Symptom | Cause / fix |
 |---|---|
 | VS Code shows an OAuth or "Dynamic Client Registration" prompt | The MCP server was built with `auth=`. It must not be (see `mcp/auto_ontology_mcp/server.py`). |
+| Edit returns `403 You do not have permission to edit this` | `frontend."user"` is missing the service account. Run `python -m alembic upgrade head` (migration `c9d1e4f7a2b8`) and check that `AUTO_ONTOLOGY_USER_ID` matches. |
+| `http://localhost:3001/docs` → "Missing or invalid API key" | Old backend build. `/docs`, `/redoc` and `/openapi.json` are open now; restart the backend. In Swagger, click **Authorize** and paste `AUTO_ONTOLOGY_API_KEY` to call the APIs. |
 | Backend returns 401 to the MCP server | `AUTO_ONTOLOGY_API_KEY` differs between the processes. Start both from the project root so they read the same `.env`. |
 | `failed to resolve host '...@localhost'` | The password in `CONNECTION_STRINGS` contains `@`. Write it as `%40`. |
 | `password authentication failed for user "user"` | `CONNECTION_STRINGS` still holds the example value |
@@ -295,7 +344,8 @@ Inspect the databases with psql:
 
 ```
 auto_ontology/
-  server/              FastAPI app (__main__.py), api_key.py, chat/ (text-to-SQL endpoint + worker), routers
+  server/              FastAPI app (__main__.py), api_key.py, chat/ (text-to-SQL endpoint + worker), routers,
+                       ui/index.html (definitions UI served at /ui)
   ingestion_service/   Ingest + semantic compilation scheduler service (:3002)
   semantic/            Ontology generation (semantic compilation)
   retrieval/text_to_sql/  ReAct agent (react/), pipeline, prompts, SQL execution

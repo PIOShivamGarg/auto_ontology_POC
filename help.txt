@@ -4,6 +4,8 @@
 =====================================================================
 
 Ports:   3001 = FastAPI backend
+                  Definitions UI: http://localhost:3001/ui    (see section 3)
+                  Swagger:        http://localhost:3001/docs  (see section 8)
          3002 = Ingestion service (ingest + semantic compilation)
          3003 = MCP server  (VS Code connects to http://localhost:3003/mcp)
 Databases (local PostgreSQL 19):
@@ -55,14 +57,59 @@ Open mcp.json and click "Start" above "auto-ontology".
 Open Copilot Chat in Agent mode. It should list 9 tools and show no OAuth prompt.
 
 Try in chat:
-    check_readiness tool chalao
+    Run the check_readiness tool
     ask_question: how many customers had backorders?          (expected: 663)
     ask_question: calculate the average unit price of items in the stock grouped by size
     ask_question: Identify the top 10 brands by stock count
 
 
 ---------------------------------------------------------------------
- 3. ONE-TIME SETUP (already done - for a fresh machine)
+ 3. DEFINITIONS UI - VIEW AND EDIT DESCRIPTIONS IN THE BROWSER
+---------------------------------------------------------------------
+
+Only the backend (Terminal 1) needs to be running.
+
+    1. Open http://localhost:3001/ui
+    2. Paste the AUTO_ONTOLOGY_API_KEY value from .env and click Connect.
+       (The key is kept only in that browser tab. Change it later with "API key"
+        in the sidebar.)
+
+Pages (left sidebar):
+    Overview   counts, definition coverage (described / certified) for tables and
+               terms, tables missing a description, terms waiting for review
+    Catalog    database > schema > table tree with a filter box
+               dot colours: green = certified, amber = missing description
+               schema page = its tables with status
+               table page  = table description + columns grid (type, sample values,
+                             "Missing description" filter, Certified toggles)
+    Terms      term list with filter + All / Certified / Needs review
+               term page = name, definition, mapped tables, column attributes,
+                           SQL attributes (chips link to the table / column)
+
+Search (top bar):
+    Ctrl+K to focus, type, Up/Down arrows to pick, Enter to open.
+    Finds terms, tables, columns and column attributes.
+
+Editing:
+    Click any description or name to edit it in place.
+    Ctrl+Enter = save (Enter for single-line fields), Esc = cancel.
+    Certified toggles save immediately.
+    Changes apply at once; the agent uses them on the next question.
+    Compilation only fills blank descriptions and never touches certified ones.
+
+Other:
+    Dark mode button at the bottom of the sidebar.
+    Pages have their own URLs, e.g. #/catalog/<schema_id>/<table_id> or
+    #/terms/<term_id>, so the browser Back button and bookmarks work.
+    After the UI file changes, press Ctrl+F5 to reload without cache.
+
+If Save shows "403 ... You do not have permission":
+    python -m alembic upgrade head        (adds the service account as admin)
+    and check that AUTO_ONTOLOGY_USER_ID in .env matches the one the migration used.
+
+
+---------------------------------------------------------------------
+ 4. ONE-TIME SETUP (already done - for a fresh machine)
 ---------------------------------------------------------------------
 
 Create the venv and install both packages:
@@ -88,11 +135,11 @@ Create the empty metadata DB (pgAdmin, or psql):
 
 Run migrations (creates the tables plus frontend.configurations with the compile flag ON):
     python -m alembic upgrade head
-    python -m alembic current          (should print: b5e2d7a9c3f1 (head))
+    python -m alembic current          (should print: c9d1e4f7a2b8 (head))
 
 
 ---------------------------------------------------------------------
- 4. PGVECTOR INSTALL (one time, Windows, ADMIN cmd - not PowerShell)
+ 5. PGVECTOR INSTALL (one time, Windows, ADMIN cmd - not PowerShell)
 ---------------------------------------------------------------------
 
     call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
@@ -108,7 +155,7 @@ Verify (PowerShell):
 
 
 ---------------------------------------------------------------------
- 5. LOAD TEST DATA - WideWorldImporters (one time)
+ 6. LOAD TEST DATA - WideWorldImporters (one time)
 ---------------------------------------------------------------------
 
 Needs the ..\auto-ontology-eval repo cloned next to this project.
@@ -125,7 +172,7 @@ Test questions with expected SQL:
 
 
 ---------------------------------------------------------------------
- 6. SEMANTIC LAYER - RECOMPILE / RESET
+ 7. SEMANTIC LAYER - RECOMPILE / RESET
 ---------------------------------------------------------------------
 
 Full reset and rebuild of the semantic layer (ingestion service must be running;
@@ -150,8 +197,17 @@ ingestion service first, and close pgAdmin; this never touches wideworldimporter
 
 
 ---------------------------------------------------------------------
- 7. CHECKS
+ 8. CHECKS
 ---------------------------------------------------------------------
+
+Swagger UI - browse and try every backend API (backend must be running):
+    http://localhost:3001/docs
+    Click "Authorize" (lock icon), paste the AUTO_ONTOLOGY_API_KEY value from .env,
+    click Authorize and then Close. Every "Try it out" call now sends x-api-key.
+    Useful for editing definitions:
+      PATCH /api/nodes/{node_id}                                  table / column description
+      PATCH /api/terms/{term_id}                                  business term definition
+      PATCH /api/terms/{term_id}/column-attributes/{attr_id}      term's column description
 
 Backend health (no API key needed):
     Invoke-RestMethod "http://localhost:3001/api/health"
@@ -171,7 +227,7 @@ Import smoke test (does all the code load?):
 
 
 ---------------------------------------------------------------------
- 8. POSTGRES (psql)
+ 9. POSTGRES (psql)
 ---------------------------------------------------------------------
 
 Open a DB (run "chcp 1252" first in cmd to avoid the code-page warning):
@@ -193,7 +249,7 @@ Useful inside psql:
 
 
 ---------------------------------------------------------------------
- 9. COMMON ERRORS -> FIX
+ 10. COMMON ERRORS -> FIX
 ---------------------------------------------------------------------
 
 OAuth / "Dynamic Client Registration" popup in VS Code
@@ -221,7 +277,20 @@ localhost:3002 actively refused
     -> really an LLM timeout; set LLM_INVOKE_TIMEOUT_S=300 (already set). The step is skipped and the run continues.
 
 Compile processes only a few tables / "fallback" terms
-    -> an old placeholder run left Terms behind; run the reset in section 6
+    -> an old placeholder run left Terms behind; run the reset in section 7
 
 Invalid query syntax ... "Commits" during ingest
     -> pgAdmin's dashboard query got into the query history; harmless
+
+403 "You do not have permission to edit this" (UI or Swagger)
+    -> frontend."user" lacks the service account; run  python -m alembic upgrade head
+
+/docs or /ui shows {"detail": "Missing or invalid API key"}
+    -> old backend build; restart the backend (these pages are open now)
+
+UI looks broken / old version after an update
+    -> press Ctrl+F5 to reload without cache
+
+UI keeps asking for the API key
+    -> the key is wrong, or the browser blocks sessionStorage; paste the exact
+       AUTO_ONTOLOGY_API_KEY value from .env

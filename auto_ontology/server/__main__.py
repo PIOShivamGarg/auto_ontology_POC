@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
 from auto_ontology.env import load_env
@@ -47,7 +49,11 @@ from auto_ontology.server.model_interchange.router import (  # noqa: E402
     router as model_interchange_router,
 )
 from auto_ontology.server.search.router import router as search_router  # noqa: E402
-from auto_ontology.server.api_key import ApiKeyMiddleware, configured_api_key  # noqa: E402
+from auto_ontology.server.api_key import (  # noqa: E402
+    ApiKeyMiddleware,
+    add_api_key_to_openapi,
+    configured_api_key,
+)
 
 
 @asynccontextmanager
@@ -119,6 +125,17 @@ def create_app() -> FastAPI:
         model_interchange_router, prefix="/api", tags=["model-interchange"]
     )
     app.include_router(search_router, prefix="/api", tags=["search"])
+
+    # Swagger UI (/docs) gets an "Authorize" button for x-api-key.
+    add_api_key_to_openapi(app)
+
+    # Definitions UI: browse and edit descriptions of databases, schemas,
+    # tables, columns and terms through the APIs above. Static files only.
+    app.mount(
+        "/ui",
+        StaticFiles(directory=Path(__file__).resolve().parent / "ui", html=True),
+        name="ui",
+    )
 
     return app
 

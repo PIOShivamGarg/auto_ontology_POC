@@ -30,8 +30,11 @@ API_KEY_ENV = "AUTO_ONTOLOGY_API_KEY"
 USER_ID_ENV = "AUTO_ONTOLOGY_USER_ID"
 DEFAULT_SERVICE_USER_ID = "mcp-service-account"
 
-# Liveness probes must work without a credential.
-OPEN_PATH_PREFIXES = ("/api/health",)
+# Paths that work without a credential: liveness probes, FastAPI's own
+# Swagger UI / ReDoc / schema, and the static definitions UI (/ui). These pages
+# only describe or display; every API call made from them still needs the key.
+# Swagger's "Authorize" button and the /ui key prompt send it as x-api-key.
+OPEN_PATH_PREFIXES = ("/api/health", "/docs", "/redoc", "/openapi.json", "/ui")
 
 
 def configured_api_key() -> str:
@@ -82,6 +85,29 @@ class ApiKeyMiddleware:
         await self.app(scope, receive, send)
 
 
+def add_api_key_to_openapi(app) -> None:
+    """Declare the x-api-key header in the OpenAPI schema.
+
+    Swagger UI (/docs) then shows an "Authorize" button. A key entered there is
+    sent as x-api-key on every "Try it out" call, so the docs page is usable
+    against the protected routes.
+    """
+    from fastapi.openapi.utils import get_openapi
+
+    def custom_openapi():
+        if app.openapi_schema:
+            return app.openapi_schema
+        schema = get_openapi(title=app.title, version=app.version, routes=app.routes)
+        schema.setdefault("components", {}).setdefault("securitySchemes", {})[
+            "ApiKeyHeader"
+        ] = {"type": "apiKey", "in": "header", "name": API_KEY_HEADER}
+        schema["security"] = [{"ApiKeyHeader": []}]
+        app.openapi_schema = schema
+        return schema
+
+    app.openapi = custom_openapi
+
+
 async def _reject(send: Send) -> None:
     body = json.dumps({"detail": "Missing or invalid API key"}).encode()
     await send(
@@ -100,6 +126,7 @@ async def _reject(send: Send) -> None:
 __all__ = [
     "API_KEY_HEADER",
     "ApiKeyMiddleware",
+    "add_api_key_to_openapi",
     "configured_api_key",
     "service_user_id",
 ]
