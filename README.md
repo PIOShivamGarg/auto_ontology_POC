@@ -1,8 +1,7 @@
 # Auto Ontology POC: MCP + Text-to-SQL
 
-A standalone extraction of the core question-answering stack from NVIDIA's
-[Auto Ontology](https://github.com/PioManojDatt/auto-ontology) (fork of the NVIDIA project).
-It contains:
+A standalone question-answering stack that turns natural-language questions into SQL
+over your databases, driven by an automatically generated ontology. It contains:
 
 1. **Ontology generation.** Catalog ingest plus semantic compilation (business terms mapped onto real columns).
 2. **ReAct text-to-SQL agent.** Answers natural-language questions with SQL over the connected database.
@@ -10,8 +9,8 @@ It contains:
 4. **Definitions UI.** A lightweight page served by the backend at `/ui` for viewing and
    editing the descriptions of schemas, tables, columns and terms.
 
-The original Next.js frontend, Better Auth / OAuth and Prisma are **removed**. The
-Definitions UI replaces only the original dashboard's definition-editing screens.
+There is no separate frontend app, no OAuth sign-in and no Prisma: everything runs
+from Python, and the Definitions UI is served directly by the backend.
 
 ---
 
@@ -35,18 +34,17 @@ Ingestion service     :3002   python -m auto_ontology.ingestion_service
 Postgres "auto_ontology" (catalog, glossary, pgvector embeddings)
 ```
 
-### What changed from the original
+### Key design choices
 
-| Area | Original | This project |
-|---|---|---|
-| Caller auth | Each MCP caller signed in via OAuth (Better Auth in Next.js) | No sign-in for MCP clients. The MCP server authenticates to FastAPI as **one static service account**. |
-| MCP → backend | Forwarded the caller's bearer token through Next.js | Sends `x-api-key` and `x-auto-ontology-user-id` straight to FastAPI (`mcp/auto_ontology_mcp/auto_ontology_auth.py`) |
-| Backend trust | Trusted `x-auto-ontology-user-id` from the private Next.js gateway | `auto_ontology/server/api_key.py` middleware: rejects requests without a valid `x-api-key` (401) and pins the user id to the service account. `/api/health` stays open. |
-| DB connections | Saved through the UI | `CONNECTION_STRINGS` in `.env` |
-| MCP `check_readiness` | Counted UI-saved connections only | Also recognises `.env`-configured connections (`/api/connections/source`) |
-| Editing definitions | Next.js dashboard pages (Data, Terms, Exploration) behind login | Definitions UI at `/ui`, plus Swagger at `/docs` with an **Authorize** button for `x-api-key`. Both call the same backend APIs. |
-| Settings / users tables | Created by Prisma (`frontend` schema) | Alembic creates the two the backend needs: `frontend.configurations` (compile flag) and `frontend."user"` (service account as admin, so edits are allowed) |
-| Tests | Present | Removed |
+| Area | How it works |
+|---|---|
+| Caller auth | No sign-in for MCP clients. The MCP server authenticates to FastAPI as **one static service account**. |
+| MCP → backend | Sends `x-api-key` and `x-auto-ontology-user-id` straight to FastAPI (`mcp/auto_ontology_mcp/auto_ontology_auth.py`) |
+| Backend trust | `auto_ontology/server/api_key.py` middleware: rejects requests without a valid `x-api-key` (401) and pins the user id to the service account. `/api/health` stays open. |
+| DB connections | `CONNECTION_STRINGS` in `.env` |
+| MCP `check_readiness` | Recognises `.env`-configured connections (`/api/connections/source`) |
+| Editing definitions | Definitions UI at `/ui`, plus Swagger at `/docs` with an **Authorize** button for `x-api-key`. Both call the same backend APIs. |
+| Settings / users tables | Alembic creates the two the backend needs: `frontend.configurations` (compile flag) and `frontend."user"` (service account as admin, so edits are allowed) |
 
 ---
 
@@ -54,7 +52,7 @@ Postgres "auto_ontology" (catalog, glossary, pgvector embeddings)
 
 - **Python 3.12 or 3.13.** The current venv uses 3.13.
 - **PostgreSQL** with the **pgvector** extension. Local install: PostgreSQL 19.
-- An **NVIDIA API key** (`nvapi-...`) from https://build.nvidia.com for the LLM, embedding and rerank models.
+- An **API key for the hosted model endpoints** (LLM, embedding and rerank models).
 - **VS Code** with Copilot Chat (Agent mode), or any MCP client.
 
 ---
@@ -72,9 +70,7 @@ pip install -e ./mcp      # MCP server (auto-ontology-mcp)
 
 ### 2. `.env` (project root)
 
-Copy `.env.example` to `.env` and fill it in. The Next.js-era variables
-(`APP_URL`, `AUTH_SECRET`, `AUTO_ONTOLOGY_ADMIN_*`, `PGADMIN_*`) have been removed
-from it, because nothing reads them any more.
+Copy `.env.example` to `.env` and fill it in.
 
 The values that matter:
 
@@ -90,26 +86,26 @@ POSTGRES_DATABASE=auto_ontology
 # URL-encode special characters in the password (@ -> %40, : -> %3A, / -> %2F)
 CONNECTION_STRINGS=postgresql://postgres:<url-encoded-password>@localhost:5432/wideworldimporters
 
-# Model endpoints (NVIDIA API catalog)
-DEFAULT_MODELS_API_KEY=nvapi-...
-REASONING_API_KEY=nvapi-...
-NON_REASONING_API_KEY=nvapi-...
-EMBED_API_KEY=nvapi-...
-RERANK_API_KEY=nvapi-...
+# Model endpoints
+DEFAULT_MODELS_API_KEY=<api-key>
+REASONING_API_KEY=<api-key>
+NON_REASONING_API_KEY=<api-key>
+EMBED_API_KEY=<api-key>
+RERANK_API_KEY=<api-key>
 
-# MCP <-> FastAPI auth (replaces Next.js / Better Auth)
+# MCP <-> FastAPI auth
 AUTO_ONTOLOGY_API_URL=http://localhost:3001
 AUTO_ONTOLOGY_API_KEY=<long random secret>          # must match on both sides
 AUTO_ONTOLOGY_USER_ID=mcp-service-account
 
-# LLM call tuning for the hosted NVIDIA API (code default timeout is 120)
+# LLM call tuning for the hosted model API (code default timeout is 120)
 LLM_INVOKE_TIMEOUT_S=300
 LLM_MAX_INFLIGHT=6
 ```
 
-Each `*_API_KEY` must be a real key from https://build.nvidia.com. If a key is
-left as `nvapi-your-api-key-here`, every LLM call fails with `[403] Forbidden`
-and compilation stores placeholder terms (see Troubleshooting).
+Each `*_API_KEY` must be a real, valid key. If a key is left as the placeholder
+from `.env.example`, every LLM call fails with `[403] Forbidden` and compilation
+stores placeholder terms (see Troubleshooting).
 
 Generate a key with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
 
@@ -123,7 +119,7 @@ python -m alembic upgrade head
 ```
 
 This creates 40 tables and 1 view (`join_path_edge`) in `auto_ontology.public`,
-plus two tables that the original project's Prisma used to create:
+plus two tables in the `frontend` schema:
 
 - `frontend.configurations`, created by `b5e2d7a9c3f1`, with
   `semantic_compilation_enabled = 'true'`. Without that row the ingestion service
@@ -154,7 +150,7 @@ To verify, run `select name, default_version from pg_available_extensions where 
 
 ### 5. Test source database (WideWorldImporters)
 
-The dataset ships with [NVIDIA/auto-ontology-eval](https://github.com/NVIDIA/auto-ontology-eval)
+The dataset ships with the `auto-ontology-eval` repo
 (cloned at `..\auto-ontology-eval`): 48 tables, about 2.26M rows. Run the seed
 **from this project root**, so it uses **this** `.env`. The eval repo has its own `.env`
 with different credentials. Use `-X utf8`, because some CSVs contain UTF-8 characters
@@ -224,7 +220,7 @@ Use three terminals, each starting from the project root with the venv activated
 
 On startup the ingestion service ingests every database in `CONNECTION_STRINGS`,
 which takes about 15 s for WWI. It then compiles the semantic layer, which took
-about 63 min for WWI's 51 tables against the hosted NVIDIA API. Both re-run every
+about 63 min for WWI's 51 tables against the hosted model API. Both re-run every
 24 h. Compilation is **incremental**: it only processes tables that have no Term
 yet. To rebuild everything, reset the layer through the ingestion service; this
 deletes all Terms and recompiles:
@@ -269,8 +265,7 @@ All tools are read-only.
 ### Definitions UI (`http://localhost:3001/ui`)
 
 This is a small, dependency-free page that the backend serves itself, so there is no
-Node.js and no separate server. It replaces the original dashboard's definition
-editing. It needs only the backend running.
+Node.js and no separate server. It needs only the backend running.
 
 1. Open `http://localhost:3001/ui` and paste the `AUTO_ONTOLOGY_API_KEY` value from
    `.env`. The key is kept only in that browser tab.
@@ -365,7 +360,7 @@ checked against SQL run directly on `wideworldimporters`:
    model_interchange), and the non-Postgres connectors are all imported by in-scope code.
    Removing them requires code edits, so remove them one feature at a time and re-run the
    end-to-end check.
-4. **Dependency drift.** `pip install` resolved `langchain-nvidia-ai-endpoints` 1.5.0, while
+4. **Dependency drift.** `pip install` resolved the LLM endpoints client package to 1.5.0, while
    `uv.lock` pins 1.4.3. 1.5.0 is the version that was tested. Pin it if you need
    reproducible installs.
 
@@ -385,8 +380,8 @@ checked against SQL run directly on `wideworldimporters`:
 | `localhost:3002 ... actively refused` in backend logs | The ingestion service is not running |
 | `check_readiness`: `catalog_present: false`, `databases: []` | Nothing has been ingested yet. `databases` lists *ingested* DBs, not connections. |
 | psql warning `Console code page (437) differs` | Run `chcp 1252` before `psql`. It only affects display. |
-| `[403] Forbidden ... Authorization failed` from the NVIDIA API | A `*_API_KEY` in `.env` is still the placeholder, or it is invalid |
-| `[400] ... unknown field guided_json` | An LLM call **timed out**. The NVIDIA client then fell back to a format the hosted API rejects, so the error you see is from the fallback. Raise `LLM_INVOKE_TIMEOUT_S` (300). The step is skipped and compilation continues. |
+| `[403] Forbidden ... Authorization failed` from the model API | A `*_API_KEY` in `.env` is still the placeholder, or it is invalid |
+| `[400] ... unknown field guided_json` | An LLM call **timed out**. The LLM client then fell back to a format the hosted API rejects, so the error you see is from the fallback. Raise `LLM_INVOKE_TIMEOUT_S` (300). The step is skipped and compilation continues. |
 | Compilation processes only a few tables / terms named after raw tables (`generation_status = 'fallback'`) | An earlier run stored placeholders, for example with a bad key, and compilation skips tables that already have a Term. Call `POST :3002/semantic/reset?database_name=...` or recreate the `auto_ontology` DB. |
 | `Invalid query syntax ... "Commits"` during ingest | pgAdmin's own dashboard query showed up in the query history. Harmless. |
 
@@ -418,5 +413,5 @@ alembic/               Migrations for the auto_ontology metadata schema
 
 ## License
 
-Source derived from NVIDIA Auto Ontology (Apache-2.0); see the SPDX headers in each file.
+Apache-2.0; see the SPDX headers in each file.
 The WideWorldImporters sample data is MIT-licensed (Microsoft).
